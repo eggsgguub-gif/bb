@@ -444,7 +444,7 @@ M.KILLERS = {
 				{ Name = "Эмоция 2", AnimId = 129391356009885, MusicId = 0, MusicVolume = 4 },
 				{ Name = "Эмоция 3", AnimId = 83802350818269, MusicId = 0, MusicVolume = 4 },
 				{ Name = "Эмоция 4", AnimId = 100366906913709, MusicId = 0, MusicVolume = 4 },
-				{ Name = "Эмоция 5", AnimId = 138225467320149, MusicId = 0, MusicVolume = 4 },
+				{ Name = "Эмоция 5", AnimId = 84448122013502, MusicId = 0, MusicVolume = 4 },
 			},
 		},
 

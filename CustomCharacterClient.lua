@@ -1207,8 +1207,70 @@ local emoteTracks = {}
 -- ============================================================ --
 local currentEmote = { track = nil, index = nil, conn = nil }
 
+-- ============================================================ --
+-- НОВОЕ: КИЛЛЕР ВО ВРЕМЯ ЭМОЦИИ ВСЕГДА НА ЗЕМЛЕ (анти-подлёт).
+-- Часть анимаций эмоций имеет «корневое» движение вверх (root motion) или
+-- на миг переводит Humanoid в полёт/прыжок — из-за этого персонаж визуально
+-- повисает в воздухе. Чтобы НЕ править анимации вручную (учтены любые
+-- анимации), на время эмоции включаем привязку к полу:
+--   • при старте лучом вниз находим пол и запоминаем ИСХОДНУЮ высоту рута над
+--     ним (emoteGroundOffset) — киллер в этот момент стоит на земле;
+--   • каждый кадр повторяем луч и, если рут «всплыл» ВЫШЕ исходной высоты,
+--     мягко возвращаем его вниз и гасим положительную вертикальную скорость.
+-- Горизонталь (X/Z) не трогаем — толчки/knockback и повороты работают как
+-- раньше. Вниз к полу НЕ давим (нормальный присед/склон физика опустит сама).
+-- ============================================================ --
+local emoteGroundOffset = nil
+local emoteGroundConn = nil
+
+local function emoteGroundRaycast()
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { character }
+	params.IgnoreWater = true
+	local origin = rootPart.Position + Vector3.new(0, 3, 0)
+	return workspace:Raycast(origin, Vector3.new(0, -300, 0), params)
+end
+
+local function stopEmoteGroundLock()
+	if emoteGroundConn then
+		pcall(function() emoteGroundConn:Disconnect() end)
+		emoteGroundConn = nil
+	end
+	emoteGroundOffset = nil
+end
+
+local function startEmoteGroundLock()
+	stopEmoteGroundLock()
+	-- фиксируем корректную «наземную» высоту рута ПРЯМО СЕЙЧАС (эмоция стартует,
+	-- когда киллер стоит на земле неподвижно — движение её отменяет)
+	local hit = emoteGroundRaycast()
+	if hit then
+		emoteGroundOffset = rootPart.Position.Y - hit.Position.Y
+	else
+		emoteGroundOffset = humanoid.HipHeight + rootPart.Size.Y * 0.5
+	end
+	if emoteGroundOffset < 0 then emoteGroundOffset = 0 end
+	emoteGroundConn = RunService.Heartbeat:Connect(function()
+		if not emoteGroundOffset then return end
+		if not rootPart or not rootPart.Parent then return end
+		local hit2 = emoteGroundRaycast()
+		if not hit2 then return end
+		local targetY = hit2.Position.Y + emoteGroundOffset
+		local cf = rootPart.CFrame
+		if cf.Position.Y > targetY + 0.03 then
+			rootPart.CFrame = CFrame.new(cf.X, targetY, cf.Z) * (cf - cf.Position)
+		end
+		local v = rootPart.AssemblyLinearVelocity
+		if v.Y > 0 then
+			rootPart.AssemblyLinearVelocity = Vector3.new(v.X, 0, v.Z)
+		end
+	end)
+end
+
 local function stopCurrentEmote(fade, stopMusic)
 	if not (currentEmote.track or currentEmote.index) then return end
+	stopEmoteGroundLock()                  -- снимаем привязку к полу
 	if currentEmote.conn then
 		pcall(function() currentEmote.conn:Disconnect() end)
 		currentEmote.conn = nil
@@ -1240,6 +1302,7 @@ local function playEmote(index, animId)
 	tr:Play(0.1)
 	currentEmote.track = tr
 	currentEmote.index = index
+	startEmoteGroundLock()                 -- держим киллера на земле весь эмоут
 	-- эмоция доиграла сама -> чистим состояние (музыке сигнал НЕ шлём)
 	currentEmote.conn = tr.Stopped:Connect(function()
 		if currentEmote.conn then
@@ -1250,6 +1313,7 @@ local function playEmote(index, animId)
 			currentEmote.track = nil
 			currentEmote.index = nil
 		end
+		stopEmoteGroundLock()               -- эмоция доиграла — снимаем привязку к полу
 	end)
 end
 
