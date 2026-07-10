@@ -27,6 +27,19 @@
   button{margin-top:18px;background:#0d2418;color:#7dffb0;border:1px solid #3f7d5a;
     font-family:inherit;font-size:17px;letter-spacing:4px;padding:12px 42px;cursor:pointer;}
   button:hover{background:#17402a;box-shadow:0 0 22px rgba(80,255,160,.35);}
+  .mp{margin-top:18px;border-top:1px solid #2c4a3e;padding-top:14px;}
+  .mp h3{color:#c9a6e8;font-size:13px;letter-spacing:2px;margin:0 0 10px;}
+  .mp input,.mp select{background:#0a1210;color:#cfe3d8;border:1px solid #2c4a3e;
+    font-family:inherit;font-size:13px;padding:8px 10px;margin:3px 6px 3px 0;text-transform:uppercase;}
+  .mp input{width:130px;} .mp select{padding:8px 6px;}
+  .mp button{margin:3px 6px 3px 0;font-size:12px;letter-spacing:2px;padding:9px 16px;}
+  .mp .joinrow button{border-color:#7a5aa0;color:#c9a6e8;background:#160d24;}
+  .mp .joinrow button:hover{background:#241540;box-shadow:0 0 18px rgba(190,110,255,.3);}
+  #lobbyBox{margin-top:10px;border:1px solid #2c4a3e;padding:10px 14px;background:rgba(8,14,11,.7);}
+  #roomCode{font-size:20px;letter-spacing:6px;color:#7dffb0;margin-bottom:6px;}
+  #plist{list-style:none;margin:6px 0;padding:0;font-size:13px;color:#b8ccc0;}
+  #plist li{padding:2px 0;}
+  #netStatus{font-size:11px;color:#d8b06a;margin-top:6px;min-height:14px;}
   #end .panel{text-align:center;border-color:#5a2c2c;}
   #end h1{color:#ff6a5e;text-shadow:0 0 18px rgba(255,90,80,.5);}
   #end.win h1{color:#c98cff;text-shadow:0 0 24px rgba(190,110,255,.6);}
@@ -84,7 +97,28 @@
         </div>
       </div>
     </div>
-    <div style="text-align:center"><button id="startBtn">BEGIN INFESTATION</button></div>
+    <div style="text-align:center"><button id="startBtn">PLAY SOLO — XENOMORPH vs AI CREW</button></div>
+    <div class="mp">
+      <h3>MULTIPLAYER — 1 XENOMORPH vs UP TO 5 HUMAN SURVIVORS</h3>
+      <div>
+        <input id="nick" placeholder="CALLSIGN" maxlength="12">
+        <select id="netModeSel">
+          <option value="online">ONLINE (room code)</option>
+          <option value="local">LOCAL TABS (same browser)</option>
+        </select>
+      </div>
+      <div><button id="hostBtn">CREATE GAME — PLAY AS THE XENOMORPH</button></div>
+      <div class="joinrow">
+        <input id="joinCode" placeholder="CODE" maxlength="5" style="width:90px">
+        <button id="joinBtn">JOIN — PLAY AS A SURVIVOR</button>
+      </div>
+      <div id="lobbyBox" class="hidden">
+        <div id="roomCode"></div>
+        <ul id="plist"></ul>
+        <button id="mpStart" class="hidden">BEGIN THE HUNT</button>
+        <div id="netStatus"></div>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -193,10 +227,9 @@ const SFX = {
   build(){ this.noise(0.25,0.1,600); this.tone(160,90,0.25,'triangle',0.06); },
 };
 function distVol(x,y){
-  if (!player) return 0;
-  const px = player.mode==='gestate' && player.host ? player.host.x : player.x;
-  const py = player.mode==='gestate' && player.host ? player.host.y : player.y;
-  const d = dist(x,y,px,py);
+  const vp = viewPos();
+  if (!vp) return 0;
+  const d = dist(x,y,vp.x,vp.y);
   return clamp(1 - (d-260)/1100, 0, 1);
 }
 
@@ -210,7 +243,7 @@ let grid, roomIdx, ventG, rooms, doors, doorAt, lights, hatchSet, hatchList;
 let items, blockMap, hiveSet;
 let crew=[], corpses=[], eggs=[], huggers=[], brood=[], particles=[], tracers=[], sounds=[], decals=[], barks=[];
 let player = null;
-let sndId = 0;
+let sndId = 0, nid = 0;
 
 const gi = (x,y)=> y*MW + x;
 const inB = (x,y)=> x>=0 && y>=0 && x<MW && y<MH;
@@ -228,7 +261,7 @@ function freshG(){
   return {
     state:'title', time:0, alert:0, alertFloor:0, redAlert:false, paused:false,
     log:[], toasts:[], broodOrder:'hunt', nestPt:null, lastSeen:null,
-    kills:0, shake:0, klaxT:0, heartT:0, heartRate:1.4, missT:30, endReason:'',
+    kills:0, shake:0, klaxT:0, heartT:0, heartRate:1.4, missT:30, endReason:'', netEv:[],
   };
 }
 G = freshG();
@@ -236,6 +269,7 @@ G = freshG();
 function log(msg, col){
   G.log.unshift({msg, col:col||'#9fb8ac', t:0});
   if (G.log.length>7) G.log.pop();
+  if (isHost()) G.netEv.push({e:'lg', m:msg, c:col||'#9fb8ac'});
 }
 function toast(msg, col){
   G.toasts.push({msg, col:col||'#c9a6e8', t:0});
@@ -664,6 +698,7 @@ function setPath(ent, tx, ty, who, opts){
 //----------------------------------------------------------------------------
 function soundEvent(x,y,rTiles,kind){
   sounds.push({id:++sndId, x, y, r:rTiles*T, kind, t:0, heard:new Set()});
+  if (isHost()) G.netEv.push({e:'snd', x:Math.round(x), y:Math.round(y), r:rTiles, k:kind});
 }
 function addParts(x,y,n,col,spd,life){
   for (let i=0;i<n;i++){
@@ -672,13 +707,14 @@ function addParts(x,y,n,col,spd,life){
     if (particles.length>420) particles.shift();
   }
 }
-const blood = (x,y,n)=> addParts(x,y,n||10,'#a01818',120,0.7);
-const gooP  = (x,y,n)=> addParts(x,y,n||10,'#7a4a9e',100,0.8);
-const glassP= (x,y)=>   addParts(x,y,8,'#9fd8e8',150,0.5);
+const blood = (x,y,n)=>{ addParts(x,y,n||10,'#a01818',120,0.7); netFx('b',x,y,n||10); };
+const gooP  = (x,y,n)=>{ addParts(x,y,n||10,'#7a4a9e',100,0.8); netFx('g',x,y,n||10); };
+const glassP= (x,y)=>{ addParts(x,y,8,'#9fd8e8',150,0.5); netFx('gl',x,y,8); };
 const sparkP= (x,y)=>   addParts(x,y,4,'#ffd868',170,0.4);
 function addDecal(x,y,r,col){
   decals.push({x,y,r,col});
   if (decals.length>240) decals.shift();
+  if (isHost()) G.netEv.push({e:'d', x:Math.round(x), y:Math.round(y), r:Math.round(r), c:col});
 }
 function recomputeHive(){
   hiveSet = new Set();
@@ -703,7 +739,7 @@ function damageStruct(b, d){
       const d2 = doorAt.get(key(b.x,b.y)); if (d2) d2.barr=null;
       soundEvent(b.x*T+T/2,b.y*T+T/2,14,'crash');
       addAlert(6,'A barricade was torn apart!');
-      SFX.thud(distVol(b.x*T,b.y*T));
+      emitSfx('thud', b.x*T+T/2, b.y*T+T/2);
     }
     return true;
   }
@@ -735,6 +771,7 @@ function bark(c, list){
   if (c.barkT>0 && c.barkPri) return;
   c.barkText = pick(BARKS[list]||[list]); c.barkT = 2.6;
   c.barkPri = (list!=='idle');
+  if (isHost()) G.netEv.push({e:'bk', i:c.i, x:c.barkText});
 }
 function initCrew(){
   crew = [];
@@ -745,7 +782,7 @@ function initCrew(){
       hp: role==='Security'?60:40, maxhp: role==='Security'?60:40,
       cr:10, weapon:wep, state:'work', station:{x:sx,y:sy},
       path:null, pathI:0, repathT:0, decideT:rnd(0,0.5), perT:rnd(0,0.2),
-      atkT:0, sightCd:0, screamCd:0, fearT:0, stunT:0, idleT:rnd(2,8),
+      atkT:0, sightCd:0, screamCd:0, fearT:0, stunT:0, idleT:rnd(2,8), human:null, humanSeeT:0,
       barkText:'', barkT:0, barkPri:false,
       foe:null, foeSeenT:0, invPt:null, invT:0, chan:null, jobDoor:null,
       buddy: null, dead:false, infested:false, infestT:0, playerHost:false,
@@ -764,7 +801,7 @@ function damageCrew(c, d, srcX, srcY, quiet){
   if (c.dead) return;
   c.hp -= d;
   blood(c.x, c.y, 6);
-  SFX.hit(distVol(c.x,c.y));
+  emitSfx('hit', c.x, c.y);
   if (c.hp<=0){ killCrew(c, quiet); return; }
   // survivor reacts
   c.fearT = Math.max(c.fearT, 0.5);
@@ -773,14 +810,14 @@ function damageCrew(c, d, srcX, srcY, quiet){
   if (!quiet && c.screamCd<=0){
     c.screamCd = 4;
     soundEvent(c.x,c.y,16,'scream');
-    SFX.scream(distVol(c.x,c.y));
+    emitSfx('scream', c.x, c.y);
     addAlert(5);
   }
 }
 function killCrew(c, quiet){
   c.dead = true; c.state='dead'; c.chan=null;
   if (c.jobDoor) { c.jobDoor.assign=null; c.jobDoor=null; }
-  corpses.push({x:c.x, y:c.y, name:c.name, eaten:0, disc:false, t:0});
+  corpses.push({id:++nid, x:c.x, y:c.y, name:c.name, eaten:0, disc:false, t:0});
   addDecal(c.x, c.y, rnd(14,22), 'rgba(120,14,14,0.55)');
   blood(c.x, c.y, 18);
   if (c.weapon){ items.push({type:c.weapon, x:c.x+rnd(-10,10), y:c.y+rnd(-10,10), taken:false}); c.weapon=null; }
@@ -789,7 +826,7 @@ function killCrew(c, quiet){
   log(c.name + ' is dead.', '#e06060');
   const sr = quiet ? 6 : 18;
   soundEvent(c.x, c.y, sr, 'scream');
-  if (!quiet) SFX.scream(distVol(c.x,c.y));
+  if (!quiet) emitSfx('scream', c.x, c.y);
   // witnesses
   for (const o of livingCrew()){
     if (o===c) continue;
@@ -875,7 +912,7 @@ function crewPerception(c){
       co.disc = true;
       addAlert(co.eaten>0?26:18, c.name+' found '+co.name+"'s body!");
       bark(c,'corpse');
-      SFX.scream(distVol(c.x,c.y)*0.7);
+      emitSfx('scream', c.x, c.y, 0.7);
       c.invPt = {x:co.x,y:co.y}; c.state='investigate'; c.path=null; c.invT=2.5;
     }
   }
@@ -960,7 +997,7 @@ function crewDecide(c){
   if (c.foe){
     if (shouldFight(c)){ c.state='fight'; return; }
     c.state='flee'; c.path=null;
-    if (c.screamCd<=0){ c.screamCd=5; soundEvent(c.x,c.y,16,'scream'); SFX.scream(distVol(c.x,c.y)); addAlert(6); bark(c,'flee'); }
+    if (c.screamCd<=0){ c.screamCd=5; soundEvent(c.x,c.y,16,'scream'); emitSfx('scream',c.x,c.y); addAlert(6); bark(c,'flee'); }
     return;
   }
   if (c.fearT>0){ c.state='flee'; return; }
@@ -1034,7 +1071,7 @@ function crewDecide(c){
 function crewShoot(c, tx, ty, target){
   const w = WEAPONS[c.weapon];
   c.atkT = w.rate;
-  SFX.gunshot(distVol(c.x,c.y));
+  emitSfx('gunshot', c.x, c.y);
   soundEvent(c.x,c.y,22,'gunshot');
   G.lastSeen = {x:tx,y:ty,t:G.time};
   const L = lightW(tx,ty);
@@ -1045,6 +1082,7 @@ function crewShoot(c, tx, ty, target){
   let hx=tx, hy=ty;
   if (!hit){ const a=Math.atan2(ty-c.y,tx-c.x)+rnd(-0.2,0.2), d=dist(c.x,c.y,tx,ty)*rnd(0.9,1.3); hx=c.x+Math.cos(a)*d; hy=c.y+Math.sin(a)*d; }
   tracers.push({x0:c.x,y0:c.y,x1:hx,y1:hy,t:0});
+  if (isHost()) G.netEv.push({e:'tr', a:Math.round(c.x), b:Math.round(c.y), c2:Math.round(hx), d2:Math.round(hy)});
   if (hit){
     if (target==='player') damagePlayer(w.dmg, c);
     else damageBrood(target, w.dmg);
@@ -1053,7 +1091,7 @@ function crewShoot(c, tx, ty, target){
 function crewMelee(c, target){
   const w = WEAPONS[c.weapon||'fists'];
   c.atkT = w.rate;
-  SFX.hit(distVol(c.x,c.y));
+  emitSfx('hit', c.x, c.y);
   if (target==='player') damagePlayer(w.dmg, c);
   else damageBrood(target, w.dmg);
 }
@@ -1106,6 +1144,9 @@ function crewUpdate(c, dt){
     if (c.infestT<=0) burstHost(c);
     return;
   }
+
+  // human-controlled survivor (multiplayer)
+  if (c.human){ humanCrewUpdate(c, dt); return; }
 
   if (c.perT<=0){ c.perT=0.18; crewPerception(c); }
   if (c.decideT<=0){ c.decideT=0.4; crewDecide(c); }
@@ -1181,7 +1222,7 @@ function crewUpdate(c, dt){
           blockMap.set(key(d0.x,d0.y), b);
           d0.barr = b; d0.assign=null; c.jobDoor=null;
           log(c.name+' barricaded a door in the Mess Hall.', '#8fb8d8');
-          SFX.build();
+          emitSfx('build', d0.x*T+T/2, d0.y*T+T/2);
           c.state='rally'; c.decideT=0;
         }
       } else {
@@ -1282,7 +1323,7 @@ function burstHost(c){
   const px=c.x, py=c.y;
   blood(px,py,26); addDecal(px,py,20,'rgba(120,14,14,0.6)');
   soundEvent(px,py,14,'scream');
-  SFX.scream(distVol(px,py));
+  emitSfx('scream', px, py);
   killCrew(c, false);
   log('Something burst out of '+c.name+"'s chest!", '#c9a6e8');
   if (c.playerHost && player){
@@ -1297,7 +1338,7 @@ function burstHost(c){
 //----------------------------------------------------------------------------
 function makeBrood(kind, x, y){
   const drone = kind==='drone';
-  return {kind, x, y, cr:drone?10:6, r:drone?12:7, hp:drone?90:20, maxhp:drone?90:20,
+  return {id:++nid, kind, x, y, cr:drone?10:6, r:drone?12:7, hp:drone?90:20, maxhp:drone?90:20,
           dmg:drone?16:5, atkT:0, dir:rnd(0,TAU), path:null, pathI:0, repathT:0,
           matureT: kind==='burster'?14:0, target:null, wanderPt:null, stuckT:0};
 }
@@ -1337,7 +1378,7 @@ function broodUpdate(b, dt){
   b.target = tgt;
   if (tgt && (order==='hunt' || td<T*9)){
     if (td < 34 + (b.kind==='drone'?12:0)){
-      if (b.atkT<=0){ b.atkT=0.9; damageCrew(tgt, b.dmg, b.x, b.y); SFX.bite(distVol(b.x,b.y)); }
+      if (b.atkT<=0){ b.atkT=0.9; damageCrew(tgt, b.dmg, b.x, b.y); emitSfx('bite', b.x, b.y); }
       b.dir = Math.atan2(tgt.y-b.y, tgt.x-b.x);
     } else {
       if (!b.path || b.repathT<=0){
@@ -1379,7 +1420,7 @@ function moveBrood(b, dt){
     const wp = b.path[b.pathI];
     const blk = blockMap.get(key(wp.x,wp.y));
     if (blk && blk.type==='barricade' && dist(b.x,b.y,wp.x*T+T/2,wp.y*T+T/2)<T*1.5){
-      if (b.atkT<=0){ b.atkT=0.8; damageStruct(blk, b.dmg); SFX.thud(distVol(b.x,b.y)*0.7); }
+      if (b.atkT<=0){ b.atkT=0.8; damageStruct(blk, b.dmg); emitSfx('thud', b.x, b.y, 0.7); }
       return false;
     }
   }
@@ -1416,8 +1457,8 @@ function eggUpdate(e, dt){
   if (e.hatchT<=0){
     eggs.splice(eggs.indexOf(e),1);
     recomputeHive();
-    huggers.push({x:e.x,y:e.y,cr:5,r:7,hp:8,dir:rnd(0,TAU),path:null,pathI:0,repathT:0,leapCd:1,stuckT:0});
-    SFX.hatch();
+    huggers.push({id:++nid,x:e.x,y:e.y,cr:5,r:7,hp:8,dir:rnd(0,TAU),path:null,pathI:0,repathT:0,leapCd:1,stuckT:0});
+    emitSfx('hatch', e.x, e.y);
     log('An egg has hatched.', '#c9a6e8');
   }
 }
@@ -1524,9 +1565,10 @@ function playerAttack(){
     const b = blockMap.get(key(tx,ty));
     if (b && b.type==='barricade'){ damageStruct(b, st.dmg); hitSomething=true; }
   }
-  if (hitSomething) SFX.bite(1); else SFX.noise(0.06,0.05,900);
+  if (hitSomething) emitSfx('bite', player.x, player.y); else SFX.noise(0.06,0.05,900);
   soundEvent(player.x, player.y, hitSomething?7:4, 'thud');
   slashes.push({x:player.x, y:player.y, a:player.facing, r:st.reach, t:0});
+  if (isHost()) G.netEv.push({e:'sl', x:Math.round(player.x), y:Math.round(player.y), a:+player.facing.toFixed(2), r:st.reach});
 }
 let slashes = [];
 function playerUpdate(dt){
@@ -1616,7 +1658,7 @@ function playerUpdate(dt){
     if (player.stage===0){ // hatch
       player.stage=1;
       const s1=STAGES[1]; player.hp=s1.hp; player.r=s1.r; player.cr=s1.cr;
-      SFX.hatch();
+      emitSfx('hatch', player.x, player.y);
       addDecal(player.x, player.y, 12, 'rgba(90,70,40,0.6)');
       toast('FACEHUGGER — find a host', '#c9a6e8');
       toast('[SPACE] leap at a crew member’s face. [E] on grates = vents', '#7dffb0');
@@ -1656,7 +1698,7 @@ function playerUpdate(dt){
     if (best){
       best.broken = true; relight();
       glassP(best.x*T+T/2, best.y*T+T/2);
-      SFX.glass(1);
+      emitSfx('glass', best.x*T+T/2, best.y*T+T/2);
       soundEvent(best.x*T+T/2, best.y*T+T/2, 9, 'glass');
       player.biomass += 2;
       addAlert(1.5);
@@ -1671,7 +1713,7 @@ function playerUpdate(dt){
       blockMap.set(key(ft.x,ft.y), {type:'resin', x:ft.x, y:ft.y, hp:60, seen:false});
       recomputeHive();
       gooP(ft.x*T+T/2, ft.y*T+T/2, 8);
-      SFX.build();
+      emitSfx('build', ft.x*T+T/2, ft.y*T+T/2);
     }
   }
   if (held('ShiftLeft')||held('ShiftRight')){
@@ -1685,22 +1727,23 @@ function playerUpdate(dt){
     const ft = facingTile();
     if (player.biomass>=30 && tileAt(ft.x,ft.y)===T_FLOOR && !blockMap.get(key(ft.x,ft.y))){
       player.biomass -= 30;
-      const e = {x:ft.x*T+T/2, y:ft.y*T+T/2, hp:30, hatchT:20, seen:false};
+      const e = {id:++nid, x:ft.x*T+T/2, y:ft.y*T+T/2, hp:30, hatchT:20, seen:false};
       eggs.push(e);
       if (!G.nestPt) G.nestPt = {x:e.x, y:e.y};
       recomputeHive();
-      SFX.build();
+      emitSfx('build', e.x, e.y);
       log('You lay an egg. It will hatch soon.', '#c9a6e8');
     }
   }
   if (tap('KeyC') && player.stage>=6 && player.cds.screech<=0){
     player.cds.screech = 18;
-    SFX.screech(1);
+    emitSfx('screech', player.x, player.y);
     soundEvent(player.x, player.y, 30, 'scream');
     addAlert(6);
     G.shake = Math.min(12, G.shake+6);
     for (const c of livingCrew()){
       if (dist(c.x,c.y,player.x,player.y)<T*9){
+        if (c.human){ c.stunT = Math.max(c.stunT, 1.2); continue; }
         c.fearT = Math.max(c.fearT, 3.5); c.foe=null; c.state='flee'; c.path=null; c.decideT=0;
       }
     }
@@ -1748,6 +1791,7 @@ function endGame(win, reason){
     ' &nbsp;·&nbsp; KILLS &nbsp;'+G.kills+' / '+CREW_DEFS.length +
     ' &nbsp;·&nbsp; FINAL FORM &nbsp;'+STAGES[player?player.stage:0].name +
     ' &nbsp;·&nbsp; SHIP ALERT &nbsp;'+TIER_NAMES[tier()];
+  if (isHost()) NET.broadcast(buildSnap());
 }
 
 //----------------------------------------------------------------------------
@@ -2046,8 +2090,9 @@ function render(){
     }
   }
   for (const e of eggs){
+    if (!seenByView(e.x,e.y,true)) continue;
     drawEggEnt(e.x,e.y,1,e.x);
-    cx.fillStyle='rgba(200,166,232,0.5)'; cx.fillRect(e.x-8, e.y+12, 16*(1-e.hatchT/20), 2);
+    if (NET.mode!=='client'){ cx.fillStyle='rgba(200,166,232,0.5)'; cx.fillRect(e.x-8, e.y+12, 16*(1-e.hatchT/20), 2); }
   }
   for (const co of corpses) drawCorpse(co);
   // tracers & muzzle
@@ -2058,9 +2103,9 @@ function render(){
   }
   cx.globalAlpha=1;
   for (const c of crew) if (!c.dead) drawCrewMember(c);
-  for (const h of huggers) drawXeno(h.x,h.y,h.dir,1);
-  for (const b of brood) drawXeno(b.x,b.y,b.dir,b.kind==='burster'?2:4,{tint:b.kind==='burster'?null:'#1c2418'});
-  if (player && player.mode!=='vent' && player.mode!=='gestate') drawXeno(player.x,player.y,player.facing,player.stage);
+  for (const h of huggers) if (seenByView(h.x,h.y,true)) drawXeno(h.x,h.y,h.dir,1);
+  for (const b of brood) if (seenByView(b.x,b.y,b.kind==='burster')) drawXeno(b.x,b.y,b.dir,b.kind==='burster'?2:4,{tint:b.kind==='burster'?null:'#1c2418'});
+  if (player && player.mode!=='vent' && player.mode!=='gestate' && xenoVisibleToView()) drawXeno(player.x,player.y,player.facing,player.stage);
   // slash fx
   for (const s of slashes){
     cx.globalAlpha = clamp(1-s.t/0.15,0,1)*0.7;
@@ -2097,7 +2142,7 @@ function render(){
     if (sw>0&&sh>0) cx.drawImage(lightCv, sx,sy,sw,sh, sx,sy,sw,sh);
   }
   // vent mode overlay: show duct network bright, world dim
-  if (player && player.mode==='vent'){
+  if (player && player.mode==='vent' && NET.mode!=='client'){
     cx.fillStyle='rgba(2,3,8,0.55)'; cx.fillRect(camX,camY,VW,VH);
     for (let y=y0;y<=y1;y++) for (let x=x0;x<=x1;x++){
       if (!ventG[gi(x,y)]) continue;
@@ -2109,8 +2154,8 @@ function render(){
     cx.fillStyle='rgba(220,240,255,'+pulse+')';
     cx.beginPath(); cx.arc(player.x,player.y,6,0,TAU); cx.fill();
   }
-  // pheromone sense: silhouettes through the dark
-  if (player){
+  // pheromone sense: silhouettes through the dark (xenomorph only)
+  if (player && NET.mode!=='client'){
     const senseR = STAGES[player.stage].senseR * T;
     for (const c of livingCrew()){
       if (dist(c.x,c.y,player.x,player.y)>senseR) continue;
@@ -2123,8 +2168,9 @@ function render(){
     for (const b of brood){ cx.fillStyle='rgba(120,255,180,0.5)'; cx.beginPath(); cx.arc(b.x,b.y,4,0,TAU); cx.fill(); }
     for (const h of huggers){ cx.fillStyle='rgba(120,255,180,0.4)'; cx.beginPath(); cx.arc(h.x,h.y,3,0,TAU); cx.fill(); }
   }
-  // sound rings (the xeno "hears" everything)
+  // sound rings (the xeno "hears" everything; survivors only nearby)
   for (const s of sounds){
+    if (NET.mode==='client' && !ringAudible(s)) continue;
     const pr = clamp(s.t/0.55,0,1);
     cx.globalAlpha = (1-pr)*0.4;
     cx.strokeStyle = s.kind==='gunshot' ? '#ffd868' : s.kind==='scream' ? '#ff8a70' : '#8fb8d8';
@@ -2134,14 +2180,17 @@ function render(){
   cx.globalAlpha=1;
   // crew labels & barks above darkness
   for (const c of crew) if (!c.dead) drawCrewLabel(c);
-  // player night-sense glow
-  if (player && player.mode!=='gestate'){
-    const g = cx.createRadialGradient(player.x,player.y,10,player.x,player.y,170);
-    g.addColorStop(0,'rgba(90,140,255,0.10)'); g.addColorStop(1,'rgba(90,140,255,0)');
-    cx.fillStyle=g; cx.fillRect(player.x-170,player.y-170,340,340);
+  // night-sense glow around whoever we're viewing
+  {
+    const vp = viewPos();
+    if (vp){
+      const g = cx.createRadialGradient(vp.x,vp.y,10,vp.x,vp.y,170);
+      g.addColorStop(0,'rgba(90,140,255,0.10)'); g.addColorStop(1,'rgba(90,140,255,0)');
+      cx.fillStyle=g; cx.fillRect(vp.x-170,vp.y-170,340,340);
+    }
   }
   // gestation view
-  if (player && player.mode==='gestate' && player.host){
+  if (player && player.mode==='gestate' && player.host && NET.mode!=='client'){
     cx.fillStyle='rgba(40,8,8,0.45)'; cx.fillRect(camX,camY,VW,VH);
     cx.fillStyle='#e8c8c8'; cx.font='16px monospace'; cx.textAlign='center';
     cx.fillText('GESTATING INSIDE '+player.host.name.toUpperCase()+' — '+Math.ceil(player.host.infestT)+'s',
@@ -2156,8 +2205,9 @@ function render(){
     cx.globalAlpha=1;
   }
   // hurt vignette
-  if (player && player.hurtT>0){
-    cx.globalAlpha = clamp(player.hurtT*2,0,0.5);
+  const hurtAmt = NET.mode==='client' ? clientHurtT : (player ? player.hurtT : 0);
+  if (hurtAmt>0){
+    cx.globalAlpha = clamp(hurtAmt*2,0,0.5);
     const g = cx.createRadialGradient(VW/2,VH/2,VH/3,VW/2,VH/2,VH*0.75);
     g.addColorStop(0,'rgba(150,10,60,0)'); g.addColorStop(1,'rgba(150,10,60,0.8)');
     cx.fillStyle=g; cx.fillRect(0,0,VW,VH);
@@ -2176,6 +2226,7 @@ function render(){
 //----------------------------------------------------------------------------
 const TIER_COLS = ['#59c98a','#d8b06a','#e88a4a','#ff5a4e'];
 function drawHUD(){
+  if (NET.mode==='client'){ drawHUDSurvivor(); return; }
   if (!player) return;
   const st = STAGES[player.stage];
   cx.textAlign='left'; cx.font='12px monospace';
@@ -2366,6 +2417,8 @@ function update(dt){
   }
   // win / lose
   if (livingCrew().length===0) endGame(true);
+  // multiplayer host: broadcast world snapshots
+  if (isHost()) NET.hostTick(dt);
   // camera
   const tx = player.mode==='gestate'&&player.host ? player.host.x : player.x;
   const ty = player.mode==='gestate'&&player.host ? player.host.y : player.y;
@@ -2376,9 +2429,15 @@ let lastTs = 0;
 function loop(ts){
   const dt = clamp((ts-lastTs)/1000, 0, 0.05);
   lastTs = ts;
-  if (G.state==='play' && !G.paused) update(dt);
-  if (tap('KeyP') && G.state==='play') G.paused = !G.paused;
-  if (tap('KeyR') && (G.state==='over'||G.state==='win')) startGame();
+  if (G.state==='play' && !G.paused){
+    if (NET.mode==='client') clientUpdate(dt); else update(dt);
+  }
+  if (NET.mode==='client') NET.clientTick(dt);
+  if (tap('KeyP') && G.state==='play' && NET.mode===null) G.paused = !G.paused;
+  if (tap('KeyR') && (G.state==='over'||G.state==='win')){
+    if (NET.mode==='host') hostBegin();
+    else if (NET.mode===null) startGame();
+  }
   render();
   pressed = {};
   requestAnimationFrame(loop);
@@ -2388,7 +2447,7 @@ requestAnimationFrame(loop);
 //----------------------------------------------------------------------------
 // 26. Game start & DOM wiring
 //----------------------------------------------------------------------------
-function startGame(){
+function startWorld(){
   buildMap();
   relight();
   initCrew();
@@ -2401,12 +2460,20 @@ function startGame(){
   cam.x=player.x; cam.y=player.y;
   document.getElementById('title').classList.add('hidden');
   document.getElementById('end').classList.add('hidden');
+}
+function startGame(){ // solo
+  NET.mode = null;
+  startWorld();
   log('Cargo Bay A. Something pulses among the crates.', '#c9a6e8');
   log('You are the egg. [SPACE] to hatch.', '#c9a6e8');
   toast('USCSS EREBUS — 12 CREW ABOARD', '#7dffb0');
 }
 document.getElementById('startBtn').addEventListener('click', ()=>{ SFX.init(); startGame(); });
-document.getElementById('againBtn').addEventListener('click', ()=>{ SFX.init(); startGame(); });
+document.getElementById('againBtn').addEventListener('click', ()=>{
+  SFX.init();
+  if (NET.mode==='host') hostBegin();
+  else if (NET.mode===null) startGame();
+});
 
 // Debug / test hooks (harmless in normal play)
 window.DBG = {
@@ -2420,7 +2487,725 @@ window.DBG = {
   tiles: ()=>({grid,ventG,MW,MH}),
   ents: ()=>({eggs,brood,huggers,corpses,items,blockMap}),
   killAll: ()=>{ for (const c of crew) if(!c.dead) killCrew(c,true); },
+  net: ()=>NET,
 };
+
+//----------------------------------------------------------------------------
+// 27. MULTIPLAYER — 1 Xenomorph (host) vs up to 5 human Survivors (clients)
+//     Host-authoritative. Transports: PeerJS (online) or BroadcastChannel
+//     (tabs of the same browser). Single file, no server of our own.
+//----------------------------------------------------------------------------
+const HUMAN_SLOTS = [11, 9, 6, 4, 2]; // Novak, Kessler, Delgado, Whitfield, Okafor
+let clientHurtT = 0;
+
+const SFX_KINDS = {
+  gunshot:v=>SFX.gunshot(v), hit:v=>SFX.hit(v), scream:v=>SFX.scream(v),
+  screech:v=>SFX.screech(v), glass:v=>SFX.glass(v), thud:v=>SFX.thud(v),
+  bite:v=>SFX.bite(v), build:v=>SFX.build(), hatch:v=>SFX.hatch(), pickup:v=>SFX.pickup(),
+};
+function isHost(){ return NET.mode==='host'; }
+function emitSfx(kind, x, y, scale){
+  const v = distVol(x,y)*(scale||1);
+  const f = SFX_KINDS[kind];
+  if (f && v>0.02) f(v);
+  if (isHost()) G.netEv.push({e:'s', k:kind, x:Math.round(x), y:Math.round(y), sc:scale||1});
+}
+function netFx(k, x, y, n){
+  if (isHost()) G.netEv.push({e:'f', k, x:Math.round(x), y:Math.round(y), n:n||8});
+}
+function viewPos(){
+  if (NET.mode==='client'){
+    const me = NET.mySlot>=0 && crew.length ? crew[NET.mySlot] : null;
+    if (me && !me.dead) return {x:me.x, y:me.y};
+    if (crew.length){
+      const alt = crew.find(c=>!c.dead && c.human) || crew.find(c=>!c.dead);
+      if (alt) return {x:alt.x, y:alt.y};
+    }
+    if (player) return {x:player.x, y:player.y};
+    return {x:MW*T/2, y:MH*T/2};
+  }
+  if (player){
+    if (player.mode==='gestate' && player.host) return {x:player.host.x, y:player.host.y};
+    return {x:player.x, y:player.y};
+  }
+  return null;
+}
+function seenByView(x,y,small){
+  if (NET.mode!=='client') return true;
+  const me = NET.mySlot>=0 ? crew[NET.mySlot] : null;
+  if (!me || me.dead) return true; // spectators see all
+  const L = lightW(x,y);
+  const range = (2.6 + 6.4*L) * T * (small?0.7:1) * 1.2;
+  if (dist(me.x,me.y,x,y) > range) return false;
+  return losW(me.x,me.y,x,y);
+}
+function xenoVisibleToView(){
+  if (NET.mode!=='client') return true;
+  if (!player || player.mode!=='normal') return false;
+  return seenByView(player.x, player.y, STAGES[player.stage].small);
+}
+function ringAudible(s){
+  const me = NET.mySlot>=0 ? crew[NET.mySlot] : null;
+  if (!me || me.dead) return true;
+  return dist(me.x,me.y,s.x,s.y) < s.r*1.6;
+}
+
+//--------------------------------------------------------------------------
+// Human survivor control (runs on host inside crewUpdate)
+//--------------------------------------------------------------------------
+function humanCrewUpdate(c, dt){
+  const inp = NET.inputs[c.human];
+  if (!inp) return;
+  let dx=(inp.r?1:0)-(inp.l?1:0), dy=(inp.d?1:0)-(inp.u?1:0);
+  const m = Math.hypot(dx,dy); if (m>0){ dx/=m; dy/=m; }
+  const moving = m>0;
+
+  // barricading: hold F next to a door, stand still
+  if (inp.f && !moving){
+    if (!c.chan){
+      let best=null, bd=T*1.7;
+      for (const d of doors){
+        if (d.barr || d.arm) continue;
+        if (wtt(c.x)===d.x && wtt(c.y)===d.y) continue;
+        const dd = dist(c.x,c.y,d.x*T+T/2,d.y*T+T/2);
+        if (dd<bd){ bd=dd; best=d; }
+      }
+      if (best) c.chan = {type:'barr', t:4, door:best};
+    }
+    if (c.chan && c.chan.door){
+      const d0 = c.chan.door;
+      if (d0.barr || dist(c.x,c.y,d0.x*T+T/2,d0.y*T+T/2)>T*1.8){ c.chan=null; }
+      else {
+        const occupied = crew.some(o=>!o.dead && wtt(o.x)===d0.x && wtt(o.y)===d0.y);
+        if (!occupied) c.chan.t -= dt;
+        if (c.chan.t<=0){
+          const b = {type:'barricade', x:d0.x, y:d0.y, hp:90};
+          blockMap.set(key(d0.x,d0.y), b);
+          d0.barr = b;
+          log(c.name+' barricaded a door.', '#8fb8d8');
+          emitSfx('build', d0.x*T+T/2, d0.y*T+T/2);
+          c.chan = null;
+        }
+      }
+    }
+  } else if (c.chan && c.chan.type==='barr') c.chan=null;
+
+  if (moving){
+    c.dir = Math.atan2(dy,dx);
+    const spd = 140 * (inHiveW(c.x,c.y)?0.6:1);
+    tryMove(c, dx*spd*dt, dy*spd*dt, 'crew');
+  }
+  // attack
+  const w = WEAPONS[c.weapon||'fists'];
+  const wantAtk = inp.taps.includes('Space') || (w.ranged && inp.sp);
+  if (wantAtk && c.atkT<=0) humanAttack(c);
+  // pickup / swap weapon
+  if (inp.taps.includes('KeyE')){
+    const it = nearestItem(c, ()=>true, 46);
+    if (it){
+      it.taken = true;
+      if (c.weapon) items.push({type:c.weapon, x:c.x, y:c.y, taken:false});
+      c.weapon = it.type;
+      emitSfx('pickup', c.x, c.y);
+      log(c.name+' grabbed a '+it.type+'.', '#8fb8d8');
+    }
+  }
+  inp.taps.length = 0;
+  // radio in xenomorph sightings → the AI crew reacts
+  c.humanSeeT -= dt;
+  if (c.humanSeeT<=0){
+    c.humanSeeT = 0.4;
+    if (player && player.mode==='normal' && player.stage>0 &&
+        crewCanSee(c, player.x, player.y, STAGES[player.stage].small)){
+      G.lastSeen = {x:player.x, y:player.y, t:G.time};
+      if (c.sightCd<=0){
+        c.sightCd = 8;
+        addAlert(SIGHT_ALERT[player.stage]*0.5, c.name+' radioed a contact in '+roomNameAt(wtt(player.x),wtt(player.y))+'!');
+      }
+    }
+  }
+}
+function humanAttack(c){
+  const w = WEAPONS[c.weapon||'fists'];
+  c.atkT = w.rate;
+  const range = w.ranged ? w.range : w.range+12;
+  const maxAng = w.ranged ? 0.55 : 1.15;
+  let best=null, bd=range;
+  const consider=(ref,x,y)=>{
+    const d = dist(c.x,c.y,x,y);
+    if (d>bd) return;
+    let da = Math.abs(Math.atan2(y-c.y,x-c.x)-c.dir); if (da>Math.PI) da=TAU-da;
+    if (da>maxAng) return;
+    if (!losW(c.x,c.y,x,y)) return;
+    bd=d; best={ref,x,y};
+  };
+  if (player && player.mode==='normal' && player.stage>0) consider('player', player.x, player.y);
+  for (const b of brood) consider(b, b.x, b.y);
+  for (const h of huggers) consider(h, h.x, h.y);
+  for (const e of eggs) consider(e, e.x, e.y);
+  if (w.ranged){
+    if (best) crewShoot(c, best.x, best.y, best.ref);
+    else {
+      emitSfx('gunshot', c.x, c.y);
+      soundEvent(c.x,c.y,22,'gunshot');
+      const hx=c.x+Math.cos(c.dir)*w.range, hy=c.y+Math.sin(c.dir)*w.range;
+      tracers.push({x0:c.x,y0:c.y,x1:hx,y1:hy,t:0});
+      if (isHost()) G.netEv.push({e:'tr', a:Math.round(c.x), b:Math.round(c.y), c2:Math.round(hx), d2:Math.round(hy)});
+    }
+    return;
+  }
+  // melee: creatures, then xeno structures
+  emitSfx('hit', c.x, c.y);
+  if (best){
+    if (best.ref==='player') damagePlayer(w.dmg, c);
+    else damageBrood(best.ref, w.dmg);
+    return;
+  }
+  const ftx = wtt(c.x+Math.cos(c.dir)*T), fty = wtt(c.y+Math.sin(c.dir)*T);
+  for (const [tx,ty] of [[ftx,fty],[wtt(c.x),wtt(c.y)]]){
+    const b = blockMap.get(key(tx,ty));
+    if (b && (b.type==='resin'||b.type==='barricade')){ damageStruct(b, w.dmg); return; }
+  }
+}
+
+//--------------------------------------------------------------------------
+// Snapshots
+//--------------------------------------------------------------------------
+function buildSnap(){
+  return {t:'sn',
+    tm:+G.time.toFixed(2), al:Math.round(G.alert), fl:G.alertFloor,
+    red:G.redAlert?1:0, st:G.state, bo:G.broodOrder, kl:G.kills, er:G.endReason,
+    p:[Math.round(player.x), Math.round(player.y), +player.facing.toFixed(2),
+       player.stage, player.mode, Math.round(player.hp)],
+    cw:crew.map(c=>[Math.round(c.x), Math.round(c.y), +c.dir.toFixed(2), Math.round(c.hp),
+       c.dead?1:0, c.weapon||0, c.infested?1:0, c.chan?+c.chan.t.toFixed(1):-1]),
+    br:brood.map(b=>[b.id, b.kind==='drone'?1:0, Math.round(b.x), Math.round(b.y), +b.dir.toFixed(2), Math.round(b.hp)]),
+    hg:huggers.map(h=>[h.id, Math.round(h.x), Math.round(h.y), +h.dir.toFixed(2)]),
+    eg:eggs.map(e=>[e.id||0, Math.round(e.x), Math.round(e.y), +e.hatchT.toFixed(1)]),
+    co:corpses.map(o=>[o.id||0, Math.round(o.x), Math.round(o.y), +(o.eaten||0).toFixed(2), o.disc?1:0, o.name]),
+    it:items.map(i=>[i.type, Math.round(i.x), Math.round(i.y), i.taken?1:0]),
+    li:lights.map(L=>L.broken?1:0).join(''),
+    bm:[...blockMap.values()].map(b=>[b.type==='resin'?0:1, b.x, b.y, Math.round(b.hp)]),
+    ev:G.netEv.splice(0),
+  };
+}
+function netLerpTo(e, x, y){ e._tx=x; e._ty=y; if (e.x===undefined){ e.x=x; e.y=y; } }
+function mergeById(arr, rows, make, upd){
+  const seen = new Set();
+  for (const row of rows){
+    seen.add(row[0]);
+    let e = arr.find(o=>o.id===row[0]);
+    if (!e){ e = make(row); arr.push(e); }
+    else upd(e, row);
+  }
+  for (let i=arr.length-1;i>=0;i--) if (!seen.has(arr[i].id)) arr.splice(i,1);
+}
+function applySnap(s){
+  if (!grid) return;
+  const prevSt = G.state, prevRed = G.redAlert;
+  G.time=s.tm; G.alert=s.al; G.alertFloor=s.fl; G.redAlert=!!s.red;
+  G.state=s.st; G.broodOrder=s.bo; G.kills=s.kl; G.endReason=s.er||'';
+  if (!player) player = makePlayer();
+  const P=s.p;
+  netLerpTo(player, P[0], P[1]);
+  player.facing=P[2]; player.mode=P[4]; player.hp=P[5];
+  if (player.stage!==P[3]){ player.stage=P[3]; const st=STAGES[P[3]]; player.r=st.r; player.cr=st.cr; }
+  s.cw.forEach((r,i)=>{
+    const c = crew[i]; if (!c) return;
+    const mine = i===NET.mySlot;
+    if (mine && !c.dead){
+      const ddx=r[0]-c.x, ddy=r[1]-c.y;
+      if (Math.hypot(ddx,ddy)>64){ c.x=r[0]; c.y=r[1]; }
+      else { c.x+=ddx*0.25; c.y+=ddy*0.25; }
+      if (r[3] < c.hp-0.5){ clientHurtT=0.35; G.shake=Math.min(10,G.shake+4); }
+    } else {
+      netLerpTo(c, r[0], r[1]);
+      c.dir=r[2];
+    }
+    c.hp=r[3]; c.dead=!!r[4]; c.weapon=r[5]||null; c.infested=!!r[6];
+    c.chan = r[7]>=0 ? {type:'barr', t:r[7]} : null;
+  });
+  mergeById(brood, s.br,
+    row=>({id:row[0], kind:row[1]?'drone':'burster', x:row[2], y:row[3], dir:row[4], hp:row[5], r:row[1]?12:7}),
+    (b,row)=>{ b.kind=row[1]?'drone':'burster'; b.r=b.kind==='drone'?12:7; netLerpTo(b,row[2],row[3]); b.dir=row[4]; b.hp=row[5]; });
+  mergeById(huggers, s.hg,
+    row=>({id:row[0], x:row[1], y:row[2], dir:row[3], r:7}),
+    (h,row)=>{ netLerpTo(h,row[1],row[2]); h.dir=row[3]; });
+  mergeById(eggs, s.eg,
+    row=>({id:row[0], x:row[1], y:row[2], hatchT:row[3], hp:30, seen:true}),
+    (e,row)=>{ e.hatchT=row[3]; });
+  mergeById(corpses, s.co,
+    row=>({id:row[0], x:row[1], y:row[2], eaten:row[3], disc:!!row[4], name:row[5], t:0}),
+    (o,row)=>{ o.eaten=row[3]; o.disc=!!row[4]; });
+  items = s.it.map(r=>({type:r[0], x:r[1], y:r[2], taken:!!r[3]}));
+  let lchg=false;
+  for (let i=0;i<lights.length && i<s.li.length;i++){
+    const b = s.li[i]==='1';
+    if (lights[i].broken!==b){ lights[i].broken=b; lchg=true; }
+  }
+  if (lchg) relight();
+  blockMap = new Map();
+  for (const r of s.bm){
+    const type = r[0]===0?'resin':'barricade';
+    blockMap.set(key(r[1],r[2]), {type, x:r[1], y:r[2], hp:r[3], seen:true});
+  }
+  for (const d of doors){
+    const b = blockMap.get(key(d.x,d.y));
+    d.barr = (b && b.type==='barricade') ? b : null;
+  }
+  recomputeHive();
+  for (const ev of (s.ev||[])) applyEv(ev);
+  if (!prevRed && G.redAlert){ toast('RED ALERT — ARMORY UNLOCKED', '#ff6a5e'); SFX.alarm(); }
+  if (prevSt==='play' && (G.state==='over'||G.state==='win')) clientShowEnd(G.state==='win');
+}
+function applyEv(v){
+  switch (v.e){
+    case 'lg': G.log.unshift({msg:v.m, col:v.c, t:0}); if (G.log.length>7) G.log.pop(); break;
+    case 'bk': { const c=crew[v.i]; if (c){ c.barkText=v.x; c.barkT=2.6; } break; }
+    case 's': { const f=SFX_KINDS[v.k]; const vol=distVol(v.x,v.y)*(v.sc||1); if (f&&vol>0.02) f(vol); break; }
+    case 'snd': sounds.push({id:++sndId, x:v.x, y:v.y, r:v.r*T, kind:v.k, t:0, heard:new Set()}); break;
+    case 'f': addParts(v.x, v.y, v.n, v.k==='b'?'#a01818':v.k==='g'?'#7a4a9e':'#9fd8e8', 120, 0.7); break;
+    case 'd': decals.push({x:v.x, y:v.y, r:v.r, col:v.c}); if (decals.length>240) decals.shift(); break;
+    case 'tr': tracers.push({x0:v.a, y0:v.b, x1:v.c2, y1:v.d2, t:0}); break;
+    case 'sl': slashes.push({x:v.x, y:v.y, a:v.a, r:v.r, t:0}); break;
+  }
+}
+
+//--------------------------------------------------------------------------
+// Client-side frame update (prediction + interpolation + local fx)
+//--------------------------------------------------------------------------
+function clientUpdate(dt){
+  G.time += dt;
+  updateDoors(dt);
+  const me = NET.mySlot>=0 ? crew[NET.mySlot] : null;
+  if (me && !me.dead && !me.infested && me.stunT<=0){
+    const [mx,my] = moveInput();
+    if (mx||my){
+      me.dir = Math.atan2(my,mx);
+      const spd = 140 * (inHiveW(me.x,me.y)?0.6:1) * (me.chan?0:1);
+      tryMove(me, mx*spd*dt, my*spd*dt, 'crew');
+    }
+  }
+  const k = Math.min(1, dt*14);
+  const lerpE = e=>{ if (e && e._tx!==undefined){ e.x+=(e._tx-e.x)*k; e.y+=(e._ty-e.y)*k; } };
+  lerpE(player);
+  crew.forEach((c,i)=>{ if (i!==NET.mySlot) lerpE(c); });
+  brood.forEach(lerpE); huggers.forEach(lerpE);
+  for (const c of crew){ c.barkT-=dt; c.atkT-=dt; c.stunT-=dt; }
+  for (const s of sounds) s.t += dt;
+  sounds = sounds.filter(s=>s.t<0.9);
+  for (const p of particles){ p.t+=dt; p.x+=p.vx*dt; p.y+=p.vy*dt; p.vx*=0.92; p.vy*=0.92; }
+  particles = particles.filter(p=>p.t<p.life);
+  for (const tr of tracers) tr.t+=dt;
+  tracers = tracers.filter(tr=>tr.t<0.09);
+  for (const s of slashes) s.t+=dt;
+  slashes = slashes.filter(s=>s.t<0.15);
+  for (const L of G.log) L.t+=dt;
+  for (const t0 of G.toasts) t0.t+=dt;
+  G.toasts = G.toasts.filter(t0=>t0.t<3);
+  G.shake = Math.max(0, G.shake - dt*24);
+  clientHurtT -= dt;
+  if (G.redAlert){ G.klaxT-=dt; if (G.klaxT<=0){ G.klaxT=2.6; SFX.alarm(); } }
+  // heartbeat when the creature is close
+  if (me && !me.dead && player && player.mode==='normal' && player.stage>=3){
+    const d = dist(me.x,me.y,player.x,player.y);
+    if (d<T*8){ G.heartT-=dt; if (G.heartT<=0){ G.heartT=lerp(0.3,1.1,clamp(d/(T*8),0,1)); SFX.heart(); } }
+  }
+  const vp = viewPos();
+  if (vp){ const kk=1-Math.exp(-6*dt); cam.x+=(vp.x-cam.x)*kk; cam.y+=(vp.y-cam.y)*kk; }
+}
+
+//--------------------------------------------------------------------------
+// Survivor HUD
+//--------------------------------------------------------------------------
+function drawHUDSurvivor(){
+  const me = NET.mySlot>=0 ? crew[NET.mySlot] : null;
+  cx.textAlign='left'; cx.font='12px monospace';
+  const alive = crew.filter(c=>!c.dead).length;
+  cx.fillStyle='rgba(5,8,14,0.7)'; cx.fillRect(10,10,190,44);
+  cx.fillStyle='#cfe3d8';
+  cx.fillText('CREW ALIVE  '+alive+' / '+crew.length, 20, 28);
+  const mm=Math.floor(G.time/60), ss=Math.floor(G.time%60);
+  cx.fillStyle='#7a8f84';
+  const room = me ? roomNameAt(wtt(me.x),wtt(me.y)) : '';
+  cx.fillText('T+'+mm+':'+String(ss).padStart(2,'0')+'  '+room, 20, 45);
+  // alert bar
+  const bw=300, bxp=VW/2-bw/2;
+  cx.fillStyle='rgba(5,8,14,0.7)'; cx.fillRect(bxp-10,10,bw+20,44);
+  cx.fillStyle='#10151d'; cx.fillRect(bxp,32,bw,10);
+  cx.fillStyle=TIER_COLS[tier()]; cx.fillRect(bxp,32,bw*G.alert/100,10);
+  cx.strokeStyle='#2c4a3e'; cx.strokeRect(bxp+0.5,32.5,bw,10);
+  cx.textAlign='center'; cx.font='bold 13px monospace';
+  const flash = tier()===3 && Math.sin(G.time*7)>0;
+  cx.fillStyle = flash?'#ffffff':TIER_COLS[tier()];
+  cx.fillText('SHIP AWARENESS: '+TIER_NAMES[tier()], VW/2, 26);
+  // minimap: teammates only (crew trackers)
+  if (miniCv){
+    const mw=MW*2, mh=MH*2, mx0=VW-mw-12, my0=10;
+    cx.globalAlpha=0.92; cx.drawImage(miniCv,mx0,my0); cx.globalAlpha=1;
+    cx.strokeStyle='#2c4a3e'; cx.strokeRect(mx0-0.5,my0-0.5,mw+1,mh+1);
+    for (const c of crew){
+      if (c.dead) continue;
+      cx.fillStyle = c.human ? '#7ae0b0' : '#8fb8d8';
+      cx.fillRect(mx0+c.x/T*2-1.5, my0+c.y/T*2-1.5, 3,3);
+    }
+    for (const co of corpses) if (co.disc){ cx.fillStyle='#7a2020'; cx.fillRect(mx0+co.x/T*2-1,my0+co.y/T*2-1,2,2); }
+    if (me && !me.dead){
+      const pp=0.5+0.5*Math.sin(G.time*6);
+      cx.fillStyle='rgba(255,255,255,'+(0.6+0.4*pp)+')';
+      cx.fillRect(mx0+me.x/T*2-2, my0+me.y/T*2-2, 4,4);
+    }
+  }
+  // bottom panel
+  const ph=92, py0=VH-ph;
+  cx.fillStyle='rgba(5,8,14,0.78)'; cx.fillRect(0,py0,VW,ph);
+  cx.strokeStyle='#1c3428'; cx.beginPath(); cx.moveTo(0,py0+0.5); cx.lineTo(VW,py0+0.5); cx.stroke();
+  cx.textAlign='left';
+  if (me){
+    cx.fillStyle='#8fd8b0'; cx.font='bold 15px monospace';
+    cx.fillText((me.name||'SURVIVOR').toUpperCase(), 18, py0+24);
+    cx.fillStyle='#6a8f7c'; cx.font='10px monospace';
+    cx.fillText(me.dead ? 'K.I.A.' : (me.weapon ? 'ARMED: '+me.weapon.toUpperCase() : 'UNARMED'), 18, py0+37);
+    cx.fillStyle='#10151d'; cx.fillRect(18,py0+46,170,10);
+    cx.fillStyle = me.hp/me.maxhp>0.35 ? '#3f9d6a':'#ff5a4e';
+    cx.fillRect(18,py0+46,170*clamp(me.hp/me.maxhp,0,1),10);
+    cx.strokeStyle='#1c3428'; cx.strokeRect(18.5,py0+46.5,170,10);
+    cx.fillStyle='#c8e8d8'; cx.font='9px monospace';
+    cx.fillText('HP '+Math.max(0,Math.ceil(me.hp))+'/'+me.maxhp, 20, py0+54.5);
+    if (me.chan){
+      cx.fillStyle='#10151d'; cx.fillRect(18,py0+62,170,10);
+      cx.fillStyle='#8fb8d8'; cx.fillRect(18,py0+62,170*(1-me.chan.t/4),10);
+      cx.fillStyle='#c8e8d8'; cx.fillText('BARRICADING...', 20, py0+70.5);
+    }
+  }
+  // ability boxes
+  const abil = [['SPC','ATTACK'],['E','TAKE/SWAP'],['F','BARRICADE']];
+  let ax=420; cx.textAlign='center';
+  for (const [k2,nm] of abil){
+    cx.fillStyle='#101d18'; cx.fillRect(ax,py0+16,64,46);
+    cx.strokeStyle='#2c4a3e'; cx.strokeRect(ax+0.5,py0+16.5,64,46);
+    cx.fillStyle='#7dffb0'; cx.font='bold 11px monospace'; cx.fillText(k2, ax+32, py0+33);
+    cx.fillStyle='#9fb8ac'; cx.font='8px monospace'; cx.fillText(nm, ax+32, py0+46);
+    ax+=70;
+  }
+  // contextual hint
+  let hint='';
+  if (me && me.dead) hint='';
+  else if (me && me.infested) hint='';
+  else if (me){
+    const it = nearestItem(me, ()=>true, 46);
+    if (it) hint='[E] take the '+it.type;
+    else {
+      let nearDoor=false;
+      for (const d of doors){ if (!d.barr && !d.arm && dist(me.x,me.y,d.x*T+T/2,d.y*T+T/2)<T*1.7){ nearDoor=true; break; } }
+      if (nearDoor) hint='[hold F] barricade this door';
+      else if (!me.weapon) hint='find a weapon — knives and bats lie around the ship';
+    }
+  }
+  if (hint){
+    cx.fillStyle='#6a8f7c'; cx.font='11px monospace'; cx.textAlign='center';
+    cx.fillText(hint, VW/2, py0-10);
+  }
+  // log & toasts
+  cx.textAlign='left'; cx.font='11px monospace';
+  for (let i=0;i<G.log.length;i++){
+    const L=G.log[i];
+    cx.globalAlpha = clamp(1-L.t/9,0,1)*(1-i*0.1);
+    cx.fillStyle=L.col;
+    cx.fillText(L.msg, 14, py0-16-i*15);
+  }
+  cx.globalAlpha=1;
+  cx.textAlign='center';
+  for (let i=0;i<G.toasts.length;i++){
+    const t0=G.toasts[i];
+    cx.globalAlpha = clamp(1-t0.t/3,0,1);
+    cx.fillStyle=t0.col; cx.font='bold '+(22-i*3)+'px monospace';
+    cx.fillText(t0.msg, VW/2, VH*0.3+i*30-t0.t*8);
+  }
+  cx.globalAlpha=1;
+  // status banners
+  if (me && me.infested && !me.dead){
+    cx.fillStyle='rgba(60,10,10,'+(0.25+0.15*Math.sin(G.time*8))+')'; cx.fillRect(0,0,VW,VH);
+    cx.fillStyle='#8fe07a'; cx.font='bold 20px monospace'; cx.textAlign='center';
+    cx.fillText('SOMETHING IS MOVING INSIDE YOUR CHEST', VW/2, VH*0.42);
+  }
+  if (me && me.dead && G.state==='play'){
+    cx.fillStyle='rgba(3,5,10,0.35)'; cx.fillRect(0,0,VW,VH);
+    cx.fillStyle='#ff6a5e'; cx.font='bold 24px monospace'; cx.textAlign='center';
+    cx.fillText('YOU ARE DEAD', VW/2, VH*0.4);
+    cx.fillStyle='#9fb8ac'; cx.font='12px monospace';
+    cx.fillText('spectating the remaining crew', VW/2, VH*0.4+24);
+  }
+}
+function clientShowEnd(xenoWon){
+  const el = document.getElementById('end');
+  el.classList.remove('hidden');
+  el.classList.toggle('win', !xenoWon);
+  document.getElementById('endTitle').textContent = xenoWon ? 'THE HIVE PREVAILS' : 'THE CREATURE IS DEAD';
+  const mm=Math.floor(G.time/60), ss=Math.floor(G.time%60);
+  document.getElementById('endStats').innerHTML =
+    (xenoWon ? 'The Erebus drifts silent. Twelve lives feed the hive.'
+             : 'SURVIVORS WIN. '+(G.endReason||'The creature has been destroyed.')) +
+    '<br><br>TIME &nbsp;'+mm+':'+String(ss).padStart(2,'0') +
+    ' &nbsp;·&nbsp; CREW LOST &nbsp;'+G.kills+' / '+crew.length +
+    ' &nbsp;·&nbsp; FINAL FORM &nbsp;'+STAGES[player?player.stage:0].name;
+  const btn = document.getElementById('againBtn');
+  btn.textContent = 'WAITING FOR THE HOST TO RESTART…';
+}
+
+//--------------------------------------------------------------------------
+// NET core: lobby, transports, message routing
+//--------------------------------------------------------------------------
+const el = id => document.getElementById(id);
+function genCode(){
+  const A='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  let s=''; for (let i=0;i<5;i++) s+=A[Math.floor(Math.random()*A.length)];
+  return s;
+}
+function cleanName(s){
+  s = String(s||'').replace(/[^\w \-\.]/g,'').trim().slice(0,12);
+  return s || 'SURVIVOR';
+}
+function loadPeer(ok, fail){
+  if (window.Peer) return ok();
+  const urls = ['https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js',
+                'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js'];
+  let i=0;
+  const tryNext=()=>{
+    if (i>=urls.length) return fail('Could not load PeerJS (check internet)');
+    const sc=document.createElement('script');
+    sc.src=urls[i++];
+    sc.onload=()=>ok();
+    sc.onerror=()=>tryNext();
+    document.head.appendChild(sc);
+  };
+  tryNext();
+}
+const NET = {
+  mode:null, transport:null, peer:null, conn:null, conns:new Map(), bc:null,
+  myId:null, code:null, roster:[], inputs:{}, mySlot:-1,
+  pendingTaps:[], inAcc:0, snapAcc:0,
+  status(s){ const n=el('netStatus'); if (n) n.textContent=s; },
+
+  // ---------- host ----------
+  hostStart(transport){
+    this.mode='host'; this.transport=transport;
+    this.roster=[]; this.inputs={}; this.conns=new Map();
+    this.code=genCode(); this.myId='H';
+    el('lobbyBox').classList.remove('hidden');
+    el('mpStart').classList.remove('hidden');
+    this.renderLobby();
+    if (transport==='local'){
+      if (!('BroadcastChannel' in window)) return this.status('BroadcastChannel unsupported in this browser');
+      this.bc = new BroadcastChannel('ds-erebus-'+this.code);
+      this.bc.onmessage = ev=>{ const m=ev.data; if (m && m.to==='H') this.onHostMsg(m.from, m.d); };
+      el('roomCode').textContent = 'CODE: '+this.code+' (local tabs)';
+      this.status('Lobby open. Other tabs on this computer can join with the code.');
+    } else {
+      el('roomCode').textContent = 'CODE: '+this.code;
+      this.status('Connecting to the relay…');
+      loadPeer(()=>{
+        this.peer = new Peer('ds-erebus-'+this.code);
+        this.peer.on('open', ()=> this.status('Lobby open. Share the code with your crew.'));
+        this.peer.on('connection', conn=>{
+          conn.on('open', ()=>{ this.conns.set(conn.peer, conn); });
+          conn.on('data', d=> this.onHostMsg(conn.peer, d));
+          conn.on('close', ()=> this.dropClient(conn.peer));
+        });
+        this.peer.on('error', e=> this.status('NET ERROR: '+(e.type||e)));
+      }, err=> this.status(err));
+    }
+  },
+  onHostMsg(id, m){
+    if (!m || !m.t) return;
+    if (m.t==='hi'){
+      if (this.roster.some(r=>r.id===id)) return;
+      if (G.state==='play'){ this.sendTo(id,{t:'busy'}); return; }
+      if (this.roster.length>=5){ this.sendTo(id,{t:'full'}); return; }
+      const slot = HUMAN_SLOTS[this.roster.length];
+      this.roster.push({id, slot, name:cleanName(m.name)});
+      this.sendTo(id, {t:'ok'});
+      this.pushLobby();
+      this.renderLobby();
+      return;
+    }
+    if (m.t==='in'){
+      const cur = this.inputs[id] || (this.inputs[id]={taps:[]});
+      cur.u=m.u; cur.d=m.d; cur.l=m.l; cur.r=m.r; cur.sp=m.sp; cur.f=m.f;
+      if (m.taps && m.taps.length) cur.taps.push(...m.taps);
+      return;
+    }
+    if (m.t==='bye') this.dropClient(id);
+  },
+  dropClient(id){
+    const ri = this.roster.findIndex(r=>r.id===id);
+    if (ri<0) return;
+    const r = this.roster[ri];
+    this.roster.splice(ri,1);
+    this.conns.delete(id);
+    delete this.inputs[id];
+    if (G.state==='play' && crew[r.slot] && crew[r.slot].human===id){
+      crew[r.slot].human = null; // the AI takes back over
+      log(r.name+' lost contact — '+crew[r.slot].name+' is on their own now.', '#d8b06a');
+    }
+    this.pushLobby(); this.renderLobby();
+  },
+  pushLobby(){ this.broadcast({t:'lob', names:this.roster.map(r=>r.name)}); },
+  renderLobby(){
+    const ul = el('plist'); if (!ul) return;
+    const rows = ['<li>» YOU — THE XENOMORPH</li>'];
+    for (const r of this.roster) rows.push('<li>» '+r.name+' — survivor</li>');
+    for (let i=this.roster.length;i<5;i++) rows.push('<li style="color:#4a5c52">» waiting for survivor…</li>');
+    ul.innerHTML = rows.join('');
+  },
+  sendTo(id, msg){
+    if (this.transport==='local'){ if (this.bc) this.bc.postMessage({to:id, from:'H', d:msg}); }
+    else { const c=this.conns.get(id); if (c) { try{ c.send(msg); }catch(e){} } }
+  },
+  broadcast(msg){
+    if (this.mode!=='host') return;
+    if (this.transport==='local'){ if (this.bc) this.bc.postMessage({to:'*', from:'H', d:msg}); }
+    else for (const c of this.conns.values()){ try{ c.send(msg); }catch(e){} }
+  },
+  hostTick(dt){
+    this.snapAcc += dt;
+    if (this.snapAcc>=0.066){
+      this.snapAcc = 0;
+      if (this.roster.length) this.broadcast(buildSnap());
+    }
+  },
+
+  // ---------- client ----------
+  joinStart(transport, code, name){
+    this.mode='client'; this.transport=transport; this.code=code;
+    this.mySlot=-1; this.pendingTaps=[];
+    el('lobbyBox').classList.remove('hidden');
+    el('mpStart').classList.add('hidden');
+    el('roomCode').textContent = 'JOINING '+code+'…';
+    if (transport==='local'){
+      if (!('BroadcastChannel' in window)) return this.status('BroadcastChannel unsupported');
+      this.myId = 'C'+Math.random().toString(36).slice(2,9);
+      this.bc = new BroadcastChannel('ds-erebus-'+code);
+      this.bc.onmessage = ev=>{
+        const m=ev.data;
+        if (m && m.from==='H' && (m.to===this.myId||m.to==='*')) this.onClientMsg(m.d);
+      };
+      this.sendHost({t:'hi', name});
+      this.status('Looking for the host…');
+    } else {
+      this.status('Connecting…');
+      loadPeer(()=>{
+        this.peer = new Peer();
+        this.peer.on('open', id=>{
+          this.myId = id;
+          this.conn = this.peer.connect('ds-erebus-'+code, {reliable:true});
+          this.conn.on('open', ()=>{ this.sendHost({t:'hi', name}); this.status('Connected. Waiting in the lobby…'); });
+          this.conn.on('data', d=> this.onClientMsg(d));
+          this.conn.on('close', ()=> this.lostHost());
+        });
+        this.peer.on('error', e=> this.status('NET ERROR: '+(e.type||e)));
+      }, err=> this.status(err));
+    }
+  },
+  sendHost(msg){
+    if (this.transport==='local'){ if (this.bc) this.bc.postMessage({to:'H', from:this.myId, d:msg}); }
+    else if (this.conn){ try{ this.conn.send(msg); }catch(e){} }
+  },
+  onClientMsg(m){
+    if (!m || !m.t) return;
+    switch (m.t){
+      case 'ok': el('roomCode').textContent='ROOM '+this.code; this.status('In the lobby. The host starts the hunt.'); break;
+      case 'full': this.status('This session is full (5 survivors max).'); break;
+      case 'busy': this.status('The hunt has already begun on this ship.'); break;
+      case 'lob': {
+        const ul = el('plist');
+        if (ul) ul.innerHTML = '<li>» HOST — THE XENOMORPH</li>' +
+          m.names.map(n=>'<li>» '+n+' — survivor</li>').join('');
+        break;
+      }
+      case 'go': clientBegin(m.roster); break;
+      case 'sn': if (grid) applySnap(m); break;
+    }
+  },
+  lostHost(){
+    if (G.state==='play'){
+      G.state='over';
+      const eEl=document.getElementById('end');
+      eEl.classList.remove('hidden'); eEl.classList.remove('win');
+      document.getElementById('endTitle').textContent='CONNECTION LOST';
+      document.getElementById('endStats').innerHTML='The host has left the ship.';
+    } else this.status('Lost connection to the host.');
+  },
+  clientTick(dt){
+    for (const k2 of ['Space','KeyE']) if (tap(k2)) this.pendingTaps.push(k2);
+    if (G.state!=='play') return;
+    this.inAcc += dt;
+    if (this.inAcc>=0.05){
+      this.inAcc = 0;
+      this.sendHost({t:'in',
+        u:held('KeyW')||held('ArrowUp'), d:held('KeyS')||held('ArrowDown'),
+        l:held('KeyA')||held('ArrowLeft'), r:held('KeyD')||held('ArrowRight'),
+        sp:held('Space'), f:held('KeyF'),
+        taps:this.pendingTaps.splice(0),
+      });
+    }
+  },
+};
+
+//--------------------------------------------------------------------------
+// Multiplayer game start
+//--------------------------------------------------------------------------
+function hostBegin(){
+  startWorld();
+  for (const r of NET.roster){
+    const c = crew[r.slot];
+    c.human = r.id; c.name = r.name;
+  }
+  NET.inputs = {};
+  for (const r of NET.roster) NET.inputs[r.id] = {taps:[]};
+  log('Cargo Bay A. Something pulses among the crates.', '#c9a6e8');
+  log(NET.roster.length+' human survivor(s) walk this ship.', '#8fb8d8');
+  toast('THE HUNT BEGINS', '#c9a6e8');
+  NET.broadcast({t:'go', roster:NET.roster.map(r=>[r.id, r.slot, r.name])});
+}
+function clientBegin(rows){
+  buildMap(); relight(); initCrew();
+  player = makePlayer();
+  corpses=[]; eggs=[]; huggers=[]; brood=[]; particles=[]; tracers=[]; sounds=[]; decals=[]; slashes=[];
+  G = freshG(); G.state='play';
+  recomputeHive(); buildMinimap();
+  NET.mySlot = -1;
+  for (const [id, slot, name] of rows){
+    if (crew[slot]){ crew[slot].human=id; crew[slot].name=name; }
+    if (id===NET.myId) NET.mySlot = slot;
+  }
+  const me = NET.mySlot>=0 ? crew[NET.mySlot] : null;
+  if (me){ cam.x=me.x; cam.y=me.y; }
+  clientHurtT = 0;
+  document.getElementById('title').classList.add('hidden');
+  document.getElementById('end').classList.add('hidden');
+  document.getElementById('againBtn').textContent='RUN IT BACK  [R]';
+  log('Something is aboard the Erebus. Stay together.', '#8fb8d8');
+  toast(me ? 'YOU ARE '+me.name.toUpperCase() : 'SURVIVE', '#8fd8b0');
+  toast('Find a weapon. Watch the dark.', '#7a8f84');
+}
+
+// lobby buttons
+el('hostBtn').addEventListener('click', ()=>{
+  SFX.init();
+  if (NET.mode) return;
+  NET.hostStart(el('netModeSel').value);
+});
+el('joinBtn').addEventListener('click', ()=>{
+  SFX.init();
+  if (NET.mode) return;
+  const code = (el('joinCode').value||'').trim().toUpperCase();
+  if (code.length<4){ NET.status ? NET.status('Enter the room code first.') : 0; el('lobbyBox').classList.remove('hidden'); el('netStatus').textContent='Enter the room code first.'; return; }
+  NET.joinStart(el('netModeSel').value, code, cleanName(el('nick').value));
+});
+el('mpStart').addEventListener('click', ()=>{
+  if (NET.mode==='host') hostBegin();
+});
 
 //#APPEND
 </script>
